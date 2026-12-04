@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 - 2026-12-04
+
+Vercel is now also verified live with a Django app. Railway and Heroku, and Vercel with FastAPI, are still only covered by mocked tests.
+
+### Added
+
+- Vercel: the readiness check now fails before deploying when a Django `settings.py` sets `STATIC_ROOT` but does not mention `django.contrib.staticfiles`. Vercel runs `manage.py collectstatic` during the build in that case, and the build failed with `Unknown command: 'collectstatic'` (found live). Only `settings.py` in the project root or one folder down is read, so split settings packages are not checked, and commented-out lines are ignored. Render, Railway and Heroku are unaffected: the same settings still pass there.
+- README: Vercel with Django was run live: first production deploy, redeploy (v1 to v2), a failed build (the live app stayed on v2 and no state was saved), `rollback --live` (v2 back to v1, on a project whose newest deployment had failed) and `vercel promote` (v2 back). Notes for Django on Vercel were added (`SECRET_KEY` before the build, `django.contrib.staticfiles` when `STATIC_ROOT` is set, `.vercel.app` in `ALLOWED_HOSTS`, no writable database), with a Troubleshooting entry for `Unknown command: 'collectstatic'`.
+- README: the Deployment Protection note now says what was seen: the printed deployment URL was protected and the production domain was public, and `vercel curl` adds a Protection Bypass secret to the project.
+
 ## 0.5.0 - 2026-11-25
 
 Vercel is now verified live with a Flask app. Railway and Heroku, and Vercel with Django or FastAPI, are still only covered by mocked tests.

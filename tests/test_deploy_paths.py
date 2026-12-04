@@ -192,6 +192,53 @@ def test_vercel_rejects_project_without_entrypoint(tmp_path, fake_cli):
     assert VercelDeployer(str(tmp_path)).validate() is False
 
 
+def _django_project(tmp_path, settings, folder="config"):
+    (tmp_path / "manage.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("Django==6.1.2\n", encoding="utf-8")
+    package = tmp_path / folder if folder else tmp_path
+    package.mkdir(exist_ok=True)
+    (package / "settings.py").write_text(settings, encoding="utf-8")
+
+
+@pytest.mark.parametrize("folder", ["config", ""])
+def test_vercel_rejects_static_root_without_staticfiles_app(tmp_path, fake_cli, folder):
+    _django_project(
+        tmp_path,
+        'STATIC_ROOT = BASE_DIR / "staticfiles"\nINSTALLED_APPS = []\n',
+        folder,
+    )
+
+    assert VercelDeployer(str(tmp_path)).validate() is False
+
+
+def test_vercel_accepts_static_root_with_staticfiles_app(tmp_path, fake_cli):
+    _django_project(
+        tmp_path,
+        'STATIC_ROOT = "staticfiles"\n'
+        'INSTALLED_APPS = ["django.contrib.staticfiles"]\n',
+    )
+
+    assert VercelDeployer(str(tmp_path)).validate() is True
+
+
+def test_vercel_accepts_django_without_static_root(tmp_path, fake_cli):
+    _django_project(tmp_path, "INSTALLED_APPS = []\n")
+
+    assert VercelDeployer(str(tmp_path)).validate() is True
+
+
+def test_vercel_ignores_commented_static_root(tmp_path, fake_cli):
+    _django_project(tmp_path, '# STATIC_ROOT = "staticfiles"\nINSTALLED_APPS = []\n')
+
+    assert VercelDeployer(str(tmp_path)).validate() is True
+
+
+def test_staticfiles_check_does_not_apply_to_render(tmp_path, fake_cli):
+    _django_project(tmp_path, 'STATIC_ROOT = "staticfiles"\nINSTALLED_APPS = []\n')
+
+    assert RenderDeployer(str(tmp_path)).validate() is True
+
+
 def test_vercel_does_not_generate_legacy_config(tmp_path, fake_cli):
     assert VercelDeployer(str(tmp_path)).prepare() is True
     assert not (tmp_path / "vercel.json").exists()

@@ -41,6 +41,11 @@ class VercelDeployer(BaseDeployer):
                     "Python entry point (app.py, main.py, wsgi.py, asgi.py, manage.py, ...)",
                 ),
                 (self._check_requirements, "requirements.txt"),
+                (
+                    self._check_django_staticfiles,
+                    "Django: STATIC_ROOT needs 'django.contrib.staticfiles' in "
+                    "INSTALLED_APPS (Vercel runs collectstatic during the build)",
+                ),
             ]
         )
 
@@ -113,6 +118,34 @@ class VercelDeployer(BaseDeployer):
     def _check_requirements(self) -> bool:
         """Vercel installs Python dependencies from requirements.txt."""
         return file_exists(str(self.project_root / "requirements.txt"))
+
+    def _check_django_staticfiles(self) -> bool:
+        """
+        Fail when a Django settings file sets STATIC_ROOT without staticfiles.
+
+        Vercel runs `manage.py collectstatic` during the build whenever STATIC_ROOT
+        is set, and that command only exists with django.contrib.staticfiles
+        installed. Only settings.py in the project root or one folder down is read,
+        so split settings packages are not checked. Projects without manage.py pass.
+        """
+        if not file_exists(str(self.project_root / "manage.py")):
+            return True
+
+        for settings_file in (
+            *self.project_root.glob("settings.py"),
+            *self.project_root.glob("*/settings.py"),
+        ):
+            try:
+                lines = settings_file.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError) as error:
+                self.logger.warning(f"Could not read {settings_file.name}: {error}")
+                continue
+            code = "\n".join(
+                line for line in lines if not line.lstrip().startswith("#")
+            )
+            if "STATIC_ROOT" in code and "django.contrib.staticfiles" not in code:
+                return False
+        return True
 
     def rollback(self, deployment_state: Dict[str, Any]) -> bool:
         """Redeploy restored snapshot for Vercel deployments."""

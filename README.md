@@ -26,7 +26,7 @@ If you deploy one app to one platform, you can run that platform's own command, 
   - `rollback --live` on Vercel picks the right deployment explicitly. `vercel rollback` without a target changed nothing, yet reported success, when the newest deployment had failed.
   - `health` reports a failure when a protected Vercel URL redirects to a login page, instead of calling it "up".
   - Render's auto-deploy state is reported after a rollback.
-- **Same commands on every platform.** `run`, `health` and `rollback --live` work the same way, and `--dry-run` shows the steps without running them. Only Render (Flask, Django, FastAPI) and Vercel (Flask) have been run live so far.
+- **Same commands on every platform.** `run`, `health` and `rollback --live` work the same way, and `--dry-run` shows the steps without running them. Only Render (Flask, Django, FastAPI) and Vercel (Flask, Django) have been run live so far.
 - **Safe defaults.** Tokens are read from environment variables only and are removed from logs and error messages. Nothing is retried automatically. Every command returns a non-zero exit code on failure, so you can use it in scripts and CI.
 - **Predictable behavior.** The same input produces the same steps. It runs locally, needs no AI session, and sends your credentials to no one but the platform.
 
@@ -49,7 +49,8 @@ You deploy one app to one platform, and you're comfortable with that platform's 
 | Deploy a Django app to Render | `multi-platform-deployer run --platform render` | Verified live |
 | Deploy a FastAPI app to Render | `multi-platform-deployer run --platform render` | Verified live |
 | Deploy a Flask app to Vercel | `multi-platform-deployer run --platform vercel` | Verified live |
-| Deploy a Django or FastAPI app to Vercel | `multi-platform-deployer run --platform vercel` | Not yet verified live |
+| Deploy a Django app to Vercel | `multi-platform-deployer run --platform vercel` | Verified live |
+| Deploy a FastAPI app to Vercel | `multi-platform-deployer run --platform vercel` | Not yet verified live |
 | Deploy a Python app to Railway or Heroku | `multi-platform-deployer run --platform railway` or `--platform heroku` | Experimental |
 | Preview a deployment without changing anything | add `--dry-run` | Works on all platforms |
 | Check that a deployed app is up | `multi-platform-deployer health --url <url>` | Works on any URL |
@@ -63,7 +64,7 @@ Only what has been run against a real account is listed as verified. Everything 
 | Platform | Status | What has been run live |
 |----------|--------|------------------------|
 | Render | Verified | Flask, Django and FastAPI: first deploy, health check, redeploy and live rollback. |
-| Vercel | Partly verified | Flask: first production deploy, redeploy, a failed build (exit 1, live app untouched) and live rollback (v2 back to v1). Django and FastAPI not run yet. |
+| Vercel | Partly verified | Flask and Django: first production deploy, redeploy, a failed build (live app untouched, no state saved) and live rollback (v2 back to v1, then `vercel promote` to return to v2). FastAPI not run yet. |
 | Railway | Experimental | Nothing. Not tested yet. |
 | Heroku | Experimental | Nothing. Not tested yet. |
 
@@ -215,7 +216,7 @@ multi-platform-deployer run --platform render
 
 ### Vercel
 
-Status: verified live with Flask only (see [Status](#status)). Django and FastAPI have not been run.
+Status: verified live with Flask and Django (see [Status](#status)). FastAPI has not been run.
 
 ```bash
 multi-platform-deployer run --platform vercel
@@ -228,7 +229,8 @@ multi-platform-deployer run --platform vercel
 - Vercel supports Python 3.12 (default), 3.13 and 3.14. Set the version in `.python-version`.
 - Functions run serverless with a read-only filesystem. Do not write to SQLite on Vercel.
 - Build failed, login redirect, 500 errors and rollback problems are explained in [Troubleshooting](#vercel-1).
-- New Vercel projects have Deployment Protection on by default, so the deployment URL redirects visitors to a Vercel login page. `health --url` detects the redirect to another host and reports a failure instead of "up". To check the real app, use `vercel curl /health --deployment <url>`, or turn the protection off in the project's settings.
+- New Vercel projects have Deployment Protection on by default. In the Django test project (Hobby plan, default settings) the unique deployment URL that `run` prints redirected to a Vercel login page, while the production domain (`<project>.vercel.app`) answered without a login. `health --url` detects a redirect to another host and reports a failure instead of "up", so check the production domain, or use `vercel curl /health --deployment <url>`, or turn the protection off in the project's settings. Note that `vercel curl` adds a "Protection Bypass for Automation" secret to the project until you revoke it.
+- Django on Vercel: Vercel runs `manage.py` to find `WSGI_APPLICATION`, so `SECRET_KEY` must already be set in Vercel. If `STATIC_ROOT` is set, Vercel also runs `collectstatic`, so `django.contrib.staticfiles` must be in `INSTALLED_APPS`. Add `.vercel.app` to `ALLOWED_HOSTS`. There is no writable database.
 - Environment variables must exist before the build when your settings need them at import time. Set them in the project's Environment Variables settings or with `vercel env add`.
 
 ### Railway
@@ -460,12 +462,17 @@ What happens: the previous production deployment keeps serving. The failed one i
 Fix: correct the name or version, test with `pip install -r requirements.txt` in a clean virtual environment, commit, and run again.
 
 **`health` fails: `redirected to vercel.com, so the app was not reached`**
-Why: new Vercel projects have Deployment Protection on, so visitors are sent to a Vercel login page. Earlier versions counted that page as "up".
-Fix: either turn off Vercel Authentication under the project's Settings, Deployment Protection (this makes the app public), or check the app while logged in with `vercel curl /health --deployment <url>`.
+Why: new Vercel projects have Deployment Protection on, so visitors to the protected URL are sent to a Vercel login page. Earlier versions counted that page as "up". In the Django test project only the unique deployment URL was protected, and the production domain was public.
+Fix: check the production domain instead, or turn off Vercel Authentication under the project's Settings, Deployment Protection (this makes the app public), or check the app while logged in with `vercel curl /health --deployment <url>`.
 
 **The deploy succeeded but the app shows an error page (HTTP 500)**
 Why: the app crashed on start. The usual cause is a setting that is read at import time, such as `SECRET_KEY`, but is not set on Vercel. The tool does not upload secrets.
 Fix: add the variable under the project's Settings, Environment Variables, or with `vercel env add SECRET_KEY production` (choose Secret for passwords). Variables only apply to new deployments, so run again. Use `vercel logs <deployment-url>` to see the error.
+
+**Build fails (Django): `Unknown command: 'collectstatic'`**, after `Error: Command failed: .../python manage.py collectstatic --noinput`, then `Deployment failed.`, exit code 1. Seen live.
+Why: when `STATIC_ROOT` is set, Vercel runs `manage.py collectstatic` during the build on its own. That command only exists if `django.contrib.staticfiles` is in `INSTALLED_APPS`. A minimal project with `INSTALLED_APPS = []` does not have it. Render does not run `collectstatic`, so the same settings worked there. Versions before 0.6.0 did not detect this.
+What happens: nothing new goes live and the tool saves no deployment state. Since 0.6.0 the tool's Vercel check stops this before the upload (`Check failed: Django: STATIC_ROOT needs 'django.contrib.staticfiles' in INSTALLED_APPS`) for a `settings.py` in the project root or one folder down. Settings split into a package are not checked.
+Fix: add `"django.contrib.staticfiles"` to `INSTALLED_APPS`, or remove `STATIC_ROOT` if the app has no static files. Check locally first with `python manage.py collectstatic --noinput` (with `SECRET_KEY` set), commit, and run again.
 
 **`Check failed: Python entry point`**
 Why: Vercel needs a file it recognizes (`app.py`, `index.py`, `server.py`, `main.py`, `wsgi.py`, `asgi.py` or `manage.py`, also under `src/` or `app/`) that defines `app` (Flask, FastAPI) or `application` (Django).
@@ -543,8 +550,8 @@ Fix: set `railway_project`, `railway_environment` and `railway_service` in `depl
 
 ## Limitations
 
-- Render has been run live with Flask, Django and FastAPI apps. Vercel has been run live with a Flask app only. Railway and Heroku, and Vercel with Django or FastAPI, are implemented and mock-tested only.
-- Live rollback exists for Render and Vercel only. The Vercel rollback has been run live with Flask only.
+- Render has been run live with Flask, Django and FastAPI apps. Vercel has been run live with Flask and Django apps. Railway and Heroku, and Vercel with FastAPI, are implemented and mock-tested only.
+- Live rollback exists for Render and Vercel only. The Vercel rollback has been run live with Flask and Django.
 - Secrets and environment variables are not uploaded. Set them in each platform's dashboard.
 - The tool does not create databases.
 - `run` does not run a health check on its own. Run `health` afterwards.
