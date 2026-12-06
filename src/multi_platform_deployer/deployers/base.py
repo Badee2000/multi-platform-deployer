@@ -1,17 +1,28 @@
 """Base class for platform deployers (Render, Railway, Vercel, Heroku)."""
 
 import os
-import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..config.loader import ConfigLoader
-from ..utils.helpers import run_command, write_yaml
+from ..utils.helpers import (
+    UntrustedExecutableError,
+    find_executable,
+    run_command,
+    write_yaml,
+)
 from ..utils.logger import get_logger
 
 DEFAULT_STEP_TIMEOUT = 900  # seconds; deploys can be slow but must not hang forever
+PLATFORM_SECRETS = (
+    "RENDER_API_KEY",
+    "VERCEL_TOKEN",
+    "RAILWAY_TOKEN",
+    "RAILWAY_API_TOKEN",
+    "HEROKU_API_KEY",
+)
 
 
 class BaseDeployer(ABC):
@@ -106,19 +117,28 @@ class BaseDeployer(ABC):
 
         # Resolve the executable first; on Windows, npm tools are .cmd shims
         # that subprocess cannot start from a bare name.
-        executable = shutil.which(command[0])
+        try:
+            executable = find_executable(command[0], str(self.project_root))
+        except UntrustedExecutableError as e:
+            self.logger.error(str(e))
+            return None
         if executable is None:
             self.logger.error(
                 f"'{command[0]}' was not found on PATH. Install it and try again."
             )
             return None
 
+        # Each step gets only its own platform token. Without this, a vercel or git
+        # step would also inherit the Render, Railway and Heroku keys.
+        step_env: Dict[str, Optional[str]] = {name: None for name in PLATFORM_SECRETS}
+        step_env.update(env or {})
+
         argv = [executable] + command[1:]
         try:
             result = run_command(
                 argv,
                 cwd=str(self.project_root),
-                env=env,
+                env=step_env,
                 check=False,
                 timeout=timeout,
             )

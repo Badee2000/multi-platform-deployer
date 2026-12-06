@@ -84,3 +84,46 @@ def test_snapshot_excludes_env_files_and_restore_leaves_them(tmp_path):
     (project_dir / ".env").write_text("API_KEY=secret-two\n", encoding="utf-8")
     assert manager.rollback_to_previous()
     assert (project_dir / ".env").read_text(encoding="utf-8") == "API_KEY=secret-two\n"
+
+
+def test_snapshot_excludes_other_secret_files_and_dependency_folders(tmp_path):
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    _write_app(project_dir, "print('v1')\n")
+    for name in ("server.pem", "tls.KEY", "credentials.json", "id_rsa", ".npmrc"):
+        (project_dir / name).write_text("secret\n", encoding="utf-8")
+    for folder in ("node_modules", "venv", ".vercel"):
+        (project_dir / folder).mkdir()
+        (project_dir / folder / "file.txt").write_text("x\n", encoding="utf-8")
+    (project_dir / "config.json").write_text("{}\n", encoding="utf-8")
+
+    state = RollbackManager(str(project_dir)).create_checkpoint("vercel")
+
+    with zipfile.ZipFile(project_dir / state["artifact_path"]) as archive:
+        names = set(archive.namelist())
+    assert names == {"app.py", "config.json"}
+
+
+def test_state_folder_keeps_itself_out_of_git(tmp_path):
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    _write_app(project_dir, "print('v1')\n")
+
+    RollbackManager(str(project_dir)).create_checkpoint("render")
+
+    ignore = project_dir / ".deployment" / ".gitignore"
+    assert ignore.read_text(encoding="utf-8").strip() == "*"
+
+
+def test_restore_refuses_a_snapshot_outside_the_artifacts_folder(tmp_path):
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    outside = tmp_path / "evil.zip"
+    with zipfile.ZipFile(outside, "w") as archive:
+        archive.writestr("app.py", "print('evil')\n")
+    _write_app(project_dir, "print('mine')\n")
+    manager = RollbackManager(str(project_dir))
+
+    for artifact_path in ("../evil.zip", str(outside)):
+        assert manager._restore_snapshot({"artifact_path": artifact_path}) is False
+    assert (project_dir / "app.py").read_text(encoding="utf-8") == "print('mine')\n"

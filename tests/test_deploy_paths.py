@@ -1,6 +1,7 @@
 """Mocked tests for the real deploy paths. No platform CLI or API is ever called."""
 
 import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -45,7 +46,7 @@ def fake_cli(monkeypatch):
     """Replace subprocess execution and executable lookup with a recorder."""
     cli = FakeCli()
     monkeypatch.setattr(base_module, "run_command", cli)
-    monkeypatch.setattr(base_module.shutil, "which", lambda name: name)
+    monkeypatch.setattr(shutil, "which", lambda name: name)
     return cli
 
 
@@ -65,6 +66,28 @@ class FakeResponse:
 # --- shared runner -----------------------------------------------------------
 
 
+def test_each_step_gets_only_its_own_platform_token(tmp_path, fake_cli, monkeypatch):
+    for name in (
+        "RENDER_API_KEY",
+        "VERCEL_TOKEN",
+        "RAILWAY_TOKEN",
+        "RAILWAY_API_TOKEN",
+        "HEROKU_API_KEY",
+    ):
+        monkeypatch.setenv(name, "value-of-" + name)
+    deployer = VercelDeployer(str(tmp_path))
+
+    assert deployer._run_step(["git", "status"]) == ""
+    assert deployer._run_step(["vercel", "deploy"], env={"VERCEL_TOKEN": SECRET}) == ""
+
+    git_env, vercel_env = (call["env"] for call in fake_cli.calls)
+    assert all(value is None for value in git_env.values())
+    assert vercel_env["VERCEL_TOKEN"] == SECRET
+    assert vercel_env["RENDER_API_KEY"] is None
+    assert vercel_env["RAILWAY_TOKEN"] is None
+    assert vercel_env["HEROKU_API_KEY"] is None
+
+
 def test_run_step_dry_run_executes_nothing(tmp_path, fake_cli):
     deployer = VercelDeployer(str(tmp_path), dry_run=True)
     assert deployer._run_step(["vercel", "deploy"]) == ""
@@ -72,7 +95,7 @@ def test_run_step_dry_run_executes_nothing(tmp_path, fake_cli):
 
 
 def test_run_step_missing_executable_returns_none(tmp_path, fake_cli, monkeypatch):
-    monkeypatch.setattr(base_module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     deployer = VercelDeployer(str(tmp_path))
     assert deployer._run_step(["vercel", "deploy"]) is None
     assert fake_cli.calls == []
@@ -83,7 +106,7 @@ def test_run_step_timeout_returns_none(tmp_path, monkeypatch, caplog):
         raise subprocess.TimeoutExpired(cmd="vercel", timeout=5)
 
     monkeypatch.setattr(base_module, "run_command", boom)
-    monkeypatch.setattr(base_module.shutil, "which", lambda name: name)
+    monkeypatch.setattr(shutil, "which", lambda name: name)
     deployer = VercelDeployer(str(tmp_path))
     with caplog.at_level("ERROR"):
         assert deployer._run_step(["vercel", "deploy"], timeout=5) is None
@@ -233,6 +256,17 @@ def test_vercel_ignores_commented_static_root(tmp_path, fake_cli):
     assert VercelDeployer(str(tmp_path)).validate() is True
 
 
+def test_vercel_staticfiles_check_is_only_logged_for_django_projects(
+    tmp_path, fake_cli, caplog
+):
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+
+    with caplog.at_level("INFO"):
+        assert VercelDeployer(str(tmp_path)).validate() is True
+    assert "collectstatic" not in caplog.text
+
+
 def test_staticfiles_check_does_not_apply_to_render(tmp_path, fake_cli):
     _django_project(tmp_path, 'STATIC_ROOT = "staticfiles"\nINSTALLED_APPS = []\n')
 
@@ -291,6 +325,18 @@ def test_railway_passes_project_environment_and_service_flags(
     assert SECRET not in fake_cli.commands[0]
 
 
+@pytest.mark.parametrize(
+    "key", ["railway_project", "railway_environment", "railway_service"]
+)
+def test_railway_refuses_config_values_that_look_like_options(
+    tmp_path, fake_cli, monkeypatch, key
+):
+    monkeypatch.setenv("RAILWAY_TOKEN", SECRET)
+
+    assert RailwayDeployer(str(tmp_path), {key: "--help"}).deploy() is False
+    assert fake_cli.calls == []
+
+
 def test_railway_does_not_generate_config_without_start_command(tmp_path, fake_cli):
     assert RailwayDeployer(str(tmp_path)).prepare() is True
     assert not (tmp_path / "railway.json").exists()
@@ -336,8 +382,16 @@ def _push_call(fake_cli):
     return pushes[0]
 
 
+HEROKU_REMOTE = "git remote get-url heroku"
+
+
+def _heroku_remote(fake_cli, url="https://git.heroku.com/my-app.git"):
+    fake_cli.responses[HEROKU_REMOTE] = _cp(stdout=url + "\n")
+
+
 def test_heroku_pushes_head_to_main_when_clean(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setenv("HEROKU_API_KEY", SECRET)
+    _heroku_remote(fake_cli)
     deployer = HerokuDeployer(str(tmp_path))
 
     assert deployer.deploy() is True
@@ -350,15 +404,47 @@ def test_heroku_push_authenticates_through_environment_not_argv(
 ):
     """git push must not depend on 'heroku login'; the key travels only in the environment."""
     monkeypatch.setenv("HEROKU_API_KEY", SECRET)
+    _heroku_remote(fake_cli)
 
     assert HerokuDeployer(str(tmp_path)).deploy() is True
     call = _push_call(fake_cli)
     assert SECRET not in " ".join(call["argv"])
     assert call["env"]["HEROKU_API_KEY"] == SECRET
     assert call["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    helpers = [a for a in call["argv"] if a.startswith("credential.helper=")]
-    assert helpers[0] == "credential.helper="
-    assert "$HEROKU_API_KEY" in helpers[1]
+    assert call["argv"][1:3] == ["-c", "credential.helper="]
+    scoped = call["argv"][4]
+    assert scoped.startswith("credential.https://git.heroku.com.helper=")
+    assert '"$HEROKU_API_KEY"' in scoped
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/my-app.git",
+        "https://git.heroku.com.evil.example/my-app.git",
+        "https://git.heroku.com@evil.example/my-app.git",
+        "git@heroku.com:my-app.git",
+        "",
+    ],
+)
+def test_heroku_never_pushes_the_key_to_another_remote(
+    tmp_path, fake_cli, monkeypatch, url
+):
+    monkeypatch.setenv("HEROKU_API_KEY", SECRET)
+    _heroku_remote(fake_cli, url)
+
+    assert HerokuDeployer(str(tmp_path)).deploy() is False
+    assert not any(" push " in f" {c} " for c in fake_cli.commands)
+
+
+def test_heroku_stops_when_the_heroku_remote_is_missing(
+    tmp_path, fake_cli, monkeypatch
+):
+    monkeypatch.setenv("HEROKU_API_KEY", SECRET)
+    fake_cli.responses[HEROKU_REMOTE] = _cp(stderr="no such remote", returncode=2)
+
+    assert HerokuDeployer(str(tmp_path)).deploy() is False
+    assert not any(" push " in f" {c} " for c in fake_cli.commands)
 
 
 def test_heroku_does_not_invent_a_procfile(tmp_path, fake_cli, monkeypatch):
@@ -629,6 +715,48 @@ def test_render_redeploys_configured_service(
     assert fake_http["calls"][0]["method"] == "POST"
     assert fake_http["calls"][0]["url"].endswith("/services/srv-9/deploys")
     assert deployer.deployed_url == "https://app.onrender.com"
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://ghp_TOKEN123@github.com/acme/app.git\n",
+        "https://user:ghp_TOKEN123@github.com/acme/app.git\n",
+    ],
+)
+def test_render_never_sends_or_logs_credentials_from_the_origin_url(
+    tmp_path, fake_cli, fake_http, monkeypatch, caplog, remote
+):
+    monkeypatch.setenv("RENDER_API_KEY", SECRET)
+    monkeypatch.setenv("RENDER_OWNER_ID", "own-1")
+    _render_git_responses(fake_cli, remote=remote)
+    fake_http["queue"].append(
+        FakeResponse(201, {"service": {"id": "srv-1", "serviceDetails": {}}})
+    )
+    deployer = RenderDeployer(str(tmp_path), {"start_command": "gunicorn app:app"})
+
+    with caplog.at_level("INFO"):
+        assert deployer.deploy() is True
+
+    assert fake_http["calls"][0]["json"]["repo"] == "https://github.com/acme/app"
+    assert "ghp_TOKEN123" not in json.dumps(fake_http["calls"])
+    assert "ghp_TOKEN123" not in caplog.text
+    assert "contains credentials" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "service_id", ["../owners", "srv-1/deploys?x=", "srv 1", "srv-1#frag"]
+)
+def test_render_rejects_a_service_id_that_could_change_the_api_path(
+    tmp_path, fake_cli, fake_http, monkeypatch, service_id
+):
+    monkeypatch.setenv("RENDER_API_KEY", SECRET)
+    _render_git_responses(fake_cli)
+
+    deployer = RenderDeployer(str(tmp_path), {"render_service_id": service_id})
+    assert deployer.deploy() is False
+    assert deployer.rollback_live() is False
+    assert fake_http["calls"] == []
 
 
 @pytest.fixture
@@ -1363,7 +1491,7 @@ def test_vercel_rollback_live_missing_cli_fails_cleanly(
     tmp_path, fake_cli, monkeypatch, caplog
 ):
     monkeypatch.setenv("VERCEL_TOKEN", SECRET)
-    monkeypatch.setattr(base_module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
 
     with caplog.at_level("ERROR"):
         assert VercelDeployer(str(tmp_path)).rollback_live() is False

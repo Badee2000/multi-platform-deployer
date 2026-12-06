@@ -12,7 +12,11 @@ from __future__ import annotations
 import subprocess
 from typing import List, Tuple
 
-from ..utils.helpers import has_uncommitted_changes
+from ..utils.helpers import (
+    UntrustedExecutableError,
+    find_executable,
+    has_uncommitted_changes,
+)
 from .base import BaseChecker, CheckResult
 
 
@@ -251,12 +255,21 @@ class SystemChecker(BaseChecker):
         """Fail if the git working tree has uncommitted changes."""
 
         try:
+            find_executable("git", str(self.project_root))
             repo_check = subprocess.run(
                 ["git", "rev-parse", "--is-inside-work-tree"],
                 cwd=self.project_root,
                 capture_output=True,
                 text=True,
                 check=False,
+            )
+        except UntrustedExecutableError as exc:
+            return CheckResult(
+                name="Git workspace",
+                passed=False,
+                message=str(exc),
+                category="system",
+                severity="high",
             )
         except FileNotFoundError:
             return CheckResult(

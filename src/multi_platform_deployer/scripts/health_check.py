@@ -46,6 +46,15 @@ class HealthChecker:
         self.logger = get_logger("HealthChecker")
         self.timeout = 300  # 5 minutes
 
+    def _is_web_url(self) -> bool:
+        """Only http and https are probed; urllib would also open file: and ftp: URLs."""
+        if urlsplit(self.base_url).scheme in ("http", "https"):
+            return True
+        self.logger.error(
+            f"Refusing to check {self.base_url}: the URL must start with http:// or https://"
+        )
+        return False
+
     def check_server_up(self, max_retries: int = 10) -> bool:
         """
         Check if server is responding.
@@ -60,6 +69,8 @@ class HealthChecker:
         Returns:
             True if server is up
         """
+        if not self._is_web_url():
+            return False
         self.logger.info(f"Checking that {self.base_url} is up")
 
         for attempt in range(max_retries):
@@ -109,6 +120,15 @@ class HealthChecker:
         Returns:
             Maps each path to {"status", "ok"} and, on failure, "error".
         """
+        if not self._is_web_url():
+            return {
+                endpoint: {
+                    "status": None,
+                    "ok": False,
+                    "error": "URL must start with http:// or https://",
+                }
+                for endpoint in endpoints
+            }
         self.logger.info(f"Checking {len(endpoints)} endpoint(s)")
 
         results = {}

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -9,6 +10,8 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 __all__ = [
+    "UntrustedExecutableError",
+    "find_executable",
     "run_command",
     "write_yaml",
     "file_exists",
@@ -19,6 +22,45 @@ __all__ = [
     "read_yaml",
     "dir_exists",
 ]
+
+
+class UntrustedExecutableError(OSError):
+    """A command name resolved to a file in the project or working folder."""
+
+
+def find_executable(name: str, project_root: Optional[str] = None) -> Optional[str]:
+    """
+    Find a command on PATH, refusing a copy that sits in the project folder.
+
+    Windows looks in the current folder before PATH, so a project that ships
+    a git.exe or vercel.cmd would run it with the deploy tokens in its
+    environment. A folder that is listed in PATH on purpose is still allowed.
+
+    Returns:
+        The resolved path, or None when the command is not found.
+
+    Raises:
+        UntrustedExecutableError: the command was found only in the project or
+            current working folder.
+    """
+    found = shutil.which(name)
+    if found is None or not os.path.dirname(found):
+        return found
+
+    folder = Path(found).resolve().parent
+    local = {Path.cwd().resolve()}
+    if project_root:
+        local.add(Path(project_root).resolve())
+    on_path = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry:
+            on_path.add(Path(entry).resolve())
+    if folder in local and folder not in on_path:
+        raise UntrustedExecutableError(
+            f"'{name}' was found in the project folder ({folder}), not on PATH. "
+            "It was not run. Remove that file or call the real tool by its full path."
+        )
+    return found
 
 
 def run_command(
@@ -42,6 +84,9 @@ def run_command(
     Returns:
         CompletedProcess instance
     """
+    if command and not os.path.dirname(command[0]):
+        find_executable(command[0], cwd)
+
     full_env = os.environ.copy()
     if env:
         for key, value in env.items():

@@ -4,6 +4,7 @@ import os
 import re
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -21,6 +22,7 @@ FAILED_DEPLOY_STATUSES = {
     "canceled": "the deploy was canceled",
     "deactivated": "the deploy was replaced by a newer one",
 }
+SERVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 DEV_SERVER_PATTERN = re.compile(
     r"^\s*python3?\s+\S+\.py\b|\bflask\s+run\b|\brunserver\b"
 )
@@ -76,8 +78,20 @@ class RenderDeployer(BaseDeployer):
 
         service_id = self.config.get("render_service_id")
         if service_id:
+            if not self._valid_service_id(service_id):
+                return False
             return self._trigger_deploy(api_key, str(service_id), wait_timeout)
         return self._create_service(api_key, wait_timeout)
+
+    def _valid_service_id(self, service_id: Any) -> bool:
+        """Accept only letters, digits, '-' and '_', since the ID becomes part of an API path."""
+        if SERVICE_ID_PATTERN.fullmatch(str(service_id)):
+            return True
+        self.logger.error(
+            "'render_service_id' in your config is not a valid Render service ID "
+            "(expected something like srv-abc123). Copy it from the Render dashboard URL."
+        )
+        return False
 
     def _wait_timeout(self) -> Optional[int]:
         """Seconds to wait for a deploy to go live (0 = don't wait), or None if invalid."""
@@ -325,7 +339,21 @@ class RenderDeployer(BaseDeployer):
         if remote.startswith("git@"):
             host, _, path = remote[4:].partition(":")
             remote = f"https://{host}/{path}"
+        remote = self._without_credentials(remote)
         return remote[:-4] if remote.endswith(".git") else remote
+
+    def _without_credentials(self, url: str) -> str:
+        """Drop a user name or token embedded in an http(s) URL before it is logged or sent."""
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or "@" not in parts.netloc:
+            return url
+        self.logger.warning(
+            "The 'origin' remote URL contains credentials. They were left out of "
+            "what is sent to Render. Use a plain URL and connect the repository "
+            "to Render through its GitHub or GitLab integration."
+        )
+        host = parts.netloc.rpartition("@")[2]
+        return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
     def _service_name(self) -> str:
         """Render service names allow lowercase letters, digits and hyphens."""
@@ -427,6 +455,8 @@ class RenderDeployer(BaseDeployer):
             return False
 
         service_id = self.config.get("render_service_id")
+        if service_id and not self._valid_service_id(service_id):
+            return False
         if not service_id:
             self.logger.error(
                 "Rollback needs 'render_service_id' in your deployment config "

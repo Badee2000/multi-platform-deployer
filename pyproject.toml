@@ -8,8 +8,8 @@ include = ["multi_platform_deployer*"]
 
 [project]
 name = "multi-platform-deployer"
-version = "0.6.0"
-description = "Pre-deploy checks and one-command deploys for Flask, Django and FastAPI apps. Render verified; Vercel verified with Flask and Django; Railway and Heroku experimental."
+version = "0.6.1"
+description = "Pre-deploy checks and one-command deploys for Flask, Django and FastAPI apps. Render and Vercel verified; Railway and Heroku experimental."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -40,7 +40,7 @@ classifiers = [
 
 dependencies = [
     "PyYAML>=6.0",
-    "requests>=2.28.0",
+    "requests>=2.32.4",
 ]
 
 [project.optional-dependencies]

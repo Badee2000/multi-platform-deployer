@@ -26,7 +26,7 @@ If you deploy one app to one platform, you can run that platform's own command, 
   - `rollback --live` on Vercel picks the right deployment explicitly. `vercel rollback` without a target changed nothing, yet reported success, when the newest deployment had failed.
   - `health` reports a failure when a protected Vercel URL redirects to a login page, instead of calling it "up".
   - Render's auto-deploy state is reported after a rollback.
-- **Same commands on every platform.** `run`, `health` and `rollback --live` work the same way, and `--dry-run` shows the steps without running them. Only Render (Flask, Django, FastAPI) and Vercel (Flask, Django) have been run live so far.
+- **Same commands on every platform.** `run`, `health` and `rollback --live` work the same way, and `--dry-run` shows the steps without running them. Only Render and Vercel (each with Flask, Django and FastAPI) have been run live so far.
 - **Safe defaults.** Tokens are read from environment variables only and are removed from logs and error messages. Nothing is retried automatically. Every command returns a non-zero exit code on failure, so you can use it in scripts and CI.
 - **Predictable behavior.** The same input produces the same steps. It runs locally, needs no AI session, and sends your credentials to no one but the platform.
 
@@ -50,7 +50,7 @@ You deploy one app to one platform, and you're comfortable with that platform's 
 | Deploy a FastAPI app to Render | `multi-platform-deployer run --platform render` | Verified live |
 | Deploy a Flask app to Vercel | `multi-platform-deployer run --platform vercel` | Verified live |
 | Deploy a Django app to Vercel | `multi-platform-deployer run --platform vercel` | Verified live |
-| Deploy a FastAPI app to Vercel | `multi-platform-deployer run --platform vercel` | Not yet verified live |
+| Deploy a FastAPI app to Vercel | `multi-platform-deployer run --platform vercel` | Verified live |
 | Deploy a Python app to Railway or Heroku | `multi-platform-deployer run --platform railway` or `--platform heroku` | Experimental |
 | Preview a deployment without changing anything | add `--dry-run` | Works on all platforms |
 | Check that a deployed app is up | `multi-platform-deployer health --url <url>` | Works on any URL |
@@ -64,7 +64,7 @@ Only what has been run against a real account is listed as verified. Everything 
 | Platform | Status | What has been run live |
 |----------|--------|------------------------|
 | Render | Verified | Flask, Django and FastAPI: first deploy, health check, redeploy and live rollback. |
-| Vercel | Partly verified | Flask and Django: first production deploy, redeploy, a failed build (live app untouched, no state saved) and live rollback (v2 back to v1, then `vercel promote` to return to v2). FastAPI not run yet. |
+| Vercel | Verified | Flask, Django and FastAPI: first production deploy, redeploy, a failed build (live app untouched, no state saved) and live rollback (v2 back to v1, then `vercel promote` to return to v2). Hobby plan only; a Pro plan was not tried. |
 | Railway | Experimental | Nothing. Not tested yet. |
 | Heroku | Experimental | Nothing. Not tested yet. |
 
@@ -216,7 +216,7 @@ multi-platform-deployer run --platform render
 
 ### Vercel
 
-Status: verified live with Flask and Django (see [Status](#status)). FastAPI has not been run.
+Status: verified live with Flask, Django and FastAPI (see [Status](#status)).
 
 ```bash
 multi-platform-deployer run --platform vercel
@@ -258,7 +258,8 @@ multi-platform-deployer run --platform heroku
 
 - Credential: `HEROKU_API_KEY`. The tool runs `heroku auth:whoami`, then `git push heroku HEAD:main`.
 - Heroku builds from the git commit. The project needs a clean working tree, a `heroku` remote over HTTPS (`heroku git:remote -a <app>`), and a `Procfile`. If you have no `Procfile` but set `start_command`, one is created and you must commit it before running again.
-- The push authenticates through a temporary git credential helper that reads `HEROKU_API_KEY` from the environment. The key does not appear in the command line, and `heroku login` is not required. This has been tested with mocks only.
+- The `heroku` remote must start with `https://git.heroku.com/`. The tool refuses to push the API key to any other address.
+- The push authenticates through a temporary git credential helper that reads `HEROKU_API_KEY` from the environment. The helper is registered for `https://git.heroku.com` only, and the key does not appear in the command line. `heroku login` is not required. This has been tested with mocks only.
 - Pin the Python version as `3.12` (major.minor) in `.python-version`. Heroku supports only the latest patch release of each version.
 
 ## Walkthrough: Flask on Render
@@ -377,7 +378,7 @@ For Vercel, add `--platform vercel` if the project has no deployment record yet.
 multi-platform-deployer rollback
 ```
 
-After every successful deploy the tool snapshots the project files into `.deployment/` (`.env` files are excluded). This command restores the snapshot from the deploy before the latest one. It restores files only. The running deployment is not changed, so you must redeploy.
+After every successful deploy the tool snapshots the project files into `.deployment/`. Files that may hold credentials are left out: `.env` and `.env.*` files, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `credentials.json`, `id_rsa`, `id_ed25519`, `.netrc`, `.npmrc` and `.pypirc`. So are `.git`, `.venv`, `venv`, `node_modules` and `.vercel`. The `.deployment/` folder gets its own `.gitignore` so it is not committed. This command restores the snapshot from the deploy before the latest one, and only from inside `.deployment/artifacts`. It restores files only. The running deployment is not changed, so you must redeploy.
 
 On Railway and Heroku, `rollback --live` prints "not supported" and exits non-zero. Use the platform's dashboard or CLI.
 
@@ -433,6 +434,10 @@ Fix: read the CLI output below the line and look it up here. The tool exits with
 **`Timed out after 900s`**
 Why: one step (a CLI call) took longer than 15 minutes, so the tool stopped it.
 Fix: check the platform dashboard. The deploy may still have finished. Do not run again until you know.
+
+**`'git' was found in the project folder (...), not on PATH. It was not run.`** (also for `vercel`, `heroku`, `railway`)
+Why: on Windows a program in the current folder is found before the ones on `PATH`. The tool will not run it, because the tokens are in its environment.
+Fix: delete or rename that file. If the folder is on `PATH` on purpose, the tool accepts it.
 
 **`[FAIL] WSGI application: WSGI application not properly configured`**
 Why: versions up to 0.4.0 only accepted a `wsgi.py` file. An app whose `app.py` or `main.py` defines `app` at module level, which is what Vercel expects, was rejected.
@@ -492,6 +497,14 @@ Fix: run `vercel promote <deployment-url>` for the deployment you want live. Thi
 Why: Render builds from your git remote, not your local folder, so local-only work would not ship.
 Fix: `git add`, `git commit`, then `git push -u origin <branch>`. Add the remote first if you have none.
 
+**`The 'origin' remote URL contains credentials. They were left out ...`** (warning)
+Why: your `origin` remote looks like `https://<token>@github.com/owner/repo.git`. Sending that to Render would store the token in the service settings.
+Fix: switch to a plain remote (`git remote set-url origin https://github.com/owner/repo.git`) and connect the repository to Render through its GitHub or GitLab integration. Revoke the token if it was ever shared.
+
+**`'render_service_id' in your config is not a valid Render service ID`**
+Why: the ID may only contain letters, digits, `-` and `_`, because it becomes part of an API path.
+Fix: copy the ID (`srv-...`) from the Render dashboard URL.
+
 **`No 'start_command' in your config.`**
 Why: Render needs a production start command and the tool does not guess one. It stops before any API call.
 Fix: add `start_command` to `deployment.yaml` (`gunicorn wsgi:app`, `gunicorn <project>.wsgi:application`, or `uvicorn main:app --host 0.0.0.0 --port $PORT`) and list the server in `requirements.txt`.
@@ -530,6 +543,14 @@ Fix: turn it back on under Settings, Auto-Deploy when you want new commits to de
 
 ### Railway and Heroku (not yet seen live)
 
+**`The 'heroku' git remote must start with https://git.heroku.com/ ...`**, **`No 'heroku' git remote found.`**
+Why: the tool sends the API key only to Heroku's git server.
+Fix: run `heroku git:remote -a <app>`.
+
+**`'railway_project' in your config must not start with '-'`** (also `railway_environment`, `railway_service`)
+Why: such a value would be read as a command-line option.
+Fix: use the project, environment or service name or ID exactly as Railway shows it.
+
 **`Heroku rejected HEROKU_API_KEY (or the CLI is missing).`**
 Fix: check the key with `heroku auth:whoami`, and that the Heroku CLI is installed.
 
@@ -544,14 +565,19 @@ Fix: set `railway_project`, `railway_environment` and `railway_service` in `depl
 
 - Credentials are read only from environment variables. They are never accepted on the command line, so they do not show up in process lists or shell history.
 - Credentials are removed from logged command output and error messages.
+- Each command the tool runs receives only its own platform's token. The other platforms' tokens are removed from its environment.
+- Commands are looked up on `PATH`. If `git`, `vercel` or another tool is found only in the project folder (Windows searches there first), the tool refuses to run it.
+- Credentials inside a git remote URL (`https://token@github.com/...`) are never sent to Render or logged. A warning says they were left out.
+- `health` only requests `http://` and `https://` URLs.
 - The wizard writes secrets only to a local `.env` with owner-only permissions where the OS supports it, and adds `.env` to `.gitignore`.
 - The tool never uploads `.env` or other secrets to a platform.
 - A dry run never calls a platform API or runs a platform CLI.
+- Not covered: the project's own code is trusted. `--migrate` runs `python manage.py migrate` from your project, and a `deployment.yaml` from someone you do not trust should not be used in CI.
 
 ## Limitations
 
-- Render has been run live with Flask, Django and FastAPI apps. Vercel has been run live with Flask and Django apps. Railway and Heroku, and Vercel with FastAPI, are implemented and mock-tested only.
-- Live rollback exists for Render and Vercel only. The Vercel rollback has been run live with Flask and Django.
+- Render has been run live with Flask, Django and FastAPI apps. Vercel has been run live with Flask, Django and FastAPI apps. Railway and Heroku are implemented and mock-tested only.
+- Live rollback exists for Render and Vercel only. The Vercel rollback has been run live with Flask, Django and FastAPI.
 - Secrets and environment variables are not uploaded. Set them in each platform's dashboard.
 - The tool does not create databases.
 - `run` does not run a health check on its own. Run `health` afterwards.

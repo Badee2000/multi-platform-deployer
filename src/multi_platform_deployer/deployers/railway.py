@@ -71,6 +71,12 @@ class RailwayDeployer(BaseDeployer):
         ):
             value = self.config.get(config_key)
             if value:
+                if str(value).startswith("-"):
+                    self.logger.error(
+                        f"'{config_key}' in your config must not start with '-' "
+                        "(it would be read as a command-line option)."
+                    )
+                    return False
                 command += [flag, str(value)]
 
         # Railway rejects runs where both token variables are set.

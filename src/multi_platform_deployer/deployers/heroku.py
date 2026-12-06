@@ -11,10 +11,13 @@ class HerokuDeployer(BaseDeployer):
 
     # Git asks this helper for credentials. It reads the key from the process
     # environment at push time, so the key never appears in the command line.
-    # The empty credential.helper before it clears any helper that could prompt.
+    # It is registered only for git.heroku.com (see _HEROKU_GIT_URL), so no other
+    # host git contacts is ever sent the key. The empty credential.helper before
+    # it clears any helper that could prompt.
     _CREDENTIAL_HELPER = (
-        "!f() { echo username=heroku; echo password=$HEROKU_API_KEY; }; f"
+        '!f() { echo username=heroku; echo password="$HEROKU_API_KEY"; }; f'
     )
+    _HEROKU_GIT_URL = "https://git.heroku.com"
 
     @staticmethod
     def get_platform_name() -> str:
@@ -91,13 +94,16 @@ class HerokuDeployer(BaseDeployer):
             )
             return False
 
+        if not self._heroku_remote_is_trusted():
+            return False
+
         output = self._run_step(
             [
                 "git",
                 "-c",
                 "credential.helper=",
                 "-c",
-                f"credential.helper={self._CREDENTIAL_HELPER}",
+                f"credential.{self._HEROKU_GIT_URL}.helper={self._CREDENTIAL_HELPER}",
                 "push",
                 "heroku",
                 "HEAD:main",
@@ -112,6 +118,25 @@ class HerokuDeployer(BaseDeployer):
         self.logger.info(
             "Heroku deployment finished. Run 'heroku open' to view the app."
         )
+        return True
+
+    def _heroku_remote_is_trusted(self) -> bool:
+        """Only push the API key to https://git.heroku.com, never to another remote."""
+        url = self._run_step(["git", "remote", "get-url", "heroku"])
+        if url is None:
+            self.logger.error(
+                "No 'heroku' git remote found. Run 'heroku git:remote -a <app>' first."
+            )
+            return False
+        if self.dry_run:
+            return True
+        if not url.strip().startswith(f"{self._HEROKU_GIT_URL}/"):
+            self.logger.error(
+                f"The 'heroku' git remote must start with {self._HEROKU_GIT_URL}/ "
+                "so the API key is only sent to Heroku. Fix it with "
+                "'heroku git:remote -a <app>' and run again."
+            )
+            return False
         return True
 
     def get_config_template(self) -> Dict[str, Any]:

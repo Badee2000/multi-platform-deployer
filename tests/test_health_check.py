@@ -46,6 +46,18 @@ def test_server_up_true_on_200(checker, monkeypatch):
     assert checker.check_server_up(max_retries=3) is True
 
 
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.test", "x"])
+def test_only_http_and_https_urls_are_requested(monkeypatch, url):
+    calls = []
+    monkeypatch.setattr(urllib_request(), "urlopen", lambda u, timeout: calls.append(u))
+    checker = HealthChecker(url)
+
+    assert checker.check_server_up(max_retries=1) is False
+    results = checker.check_endpoints(["/health"])
+    assert results["/health"]["ok"] is False
+    assert calls == []
+
+
 def test_server_up_false_after_retries_on_network_error(checker, monkeypatch):
     calls = []
 

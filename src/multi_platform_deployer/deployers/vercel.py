@@ -1,7 +1,7 @@
 """Vercel platform deployer."""
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..utils.helpers import file_exists
 from .base import BaseDeployer
@@ -34,20 +34,23 @@ class VercelDeployer(BaseDeployer):
         """Check that the project has what Vercel needs."""
         self.logger.info("Validating Vercel deployment readiness")
 
-        return self._run_checks(
-            [
-                (
-                    self._check_api_routes,
-                    "Python entry point (app.py, main.py, wsgi.py, asgi.py, manage.py, ...)",
-                ),
-                (self._check_requirements, "requirements.txt"),
+        checks: List[Tuple[Callable[[], bool], str]] = [
+            (
+                self._check_api_routes,
+                "Python entry point (app.py, main.py, wsgi.py, asgi.py, manage.py, ...)",
+            ),
+            (self._check_requirements, "requirements.txt"),
+        ]
+        # Only Django projects (manage.py) get the collectstatic check.
+        if file_exists(str(self.project_root / "manage.py")):
+            checks.append(
                 (
                     self._check_django_staticfiles,
                     "Django: STATIC_ROOT needs 'django.contrib.staticfiles' in "
                     "INSTALLED_APPS (Vercel runs collectstatic during the build)",
-                ),
-            ]
-        )
+                )
+            )
+        return self._run_checks(checks)
 
     def prepare(self) -> bool:
         """

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.1 - 2026-12-06
+
+Changes from 0.6.0 to 0.6.1: a security review of the code led to ten hardening fixes (listed first), one confusing log line was fixed, and Vercel is now documented as verified live with FastAPI. The only behavior change you may notice is Heroku: a `heroku` remote that is not `https://git.heroku.com/...` is now refused. Full diff: https://github.com/Badee2000/multi-platform-deployer/compare/v0.6.0...v0.6.1
+
+Vercel is now also verified live with a FastAPI app. Railway and Heroku are still only covered by mocked tests.
+
+### Security
+
+- Render: credentials in the `origin` git URL (`https://token@github.com/...`) are now removed before the URL is sent to Render when a service is created, and a warning is logged. Before, the token would have gone into the Render service settings.
+- A command (`git`, `vercel`, `heroku`, `railway`, ...) that resolves only to a file in the project or working folder is no longer run. On Windows such a file was found before `PATH`, and it would have run with the deploy tokens in its environment. A folder that is on `PATH` on purpose is still allowed.
+- Heroku: the git credential helper is registered for `https://git.heroku.com` only, `$HEROKU_API_KEY` is quoted, and the push is refused unless the `heroku` remote starts with `https://git.heroku.com/`. Before, a `heroku` remote pointing elsewhere would have received the key. Mocked tests only.
+- Each command the tool runs now receives only its own platform's token. The other platforms' tokens are removed from its environment.
+- Config values that end up in a command or API path are checked: `railway_project`, `railway_environment` and `railway_service` must not start with `-`, and `render_service_id` may only contain letters, digits, `-` and `_`.
+- Rollback snapshots also leave out `*.pem`, `*.key`, `*.p12`, `*.pfx`, `credentials.json`, `id_rsa`, `id_ed25519`, `.netrc`, `.npmrc`, `.pypirc`, `venv/`, `node_modules/` and `.vercel/`. `.deployment/` gets its own `.gitignore` and owner-only permissions where the OS supports them. Restoring a snapshot is refused unless the file is inside `.deployment/artifacts`.
+- `health` only requests `http://` and `https://` URLs.
+- Dependencies: `requests` must now be 2.32.4 or newer (older releases have known CVEs).
+- CI workflows: checkouts no longer keep the GitHub token in the git config (`persist-credentials: false`).
+
+### Not changed
+
+- The Actions in the workflows are still pinned to major tags and not to commit SHAs, and the release job still runs the tests with `contents: write`. Changing the release flow cannot be tested without creating a real release.
+
+### Changed
+
+- Heroku: a `heroku` remote that does not start with `https://git.heroku.com/` (for example an SSH remote) is now refused. `heroku git:remote -a <app>` creates a correct one.
+
+### Added
+
+- README: Vercel with FastAPI was run live: first production deploy, redeploy (v1 to v2), a failed build (`uv lock` could not resolve a package that does not exist; the live app stayed on v2 and no state was saved), `health` on the production domain, `rollback --live` (v2 back to v1, on a project whose newest deployment had failed) and `vercel promote` (v2 back). No tool change was needed for FastAPI itself.
+
+### Fixed
+
+- Vercel: the Django `collectstatic` check added in 0.6.0 is now only run, and only logged, for projects that have a `manage.py`. Before, Flask and FastAPI projects also printed `Check passed: Django: STATIC_ROOT needs ...`, which was correct but confusing.
+
 ## 0.6.0 - 2026-12-04
 
 Vercel is now also verified live with a Django app. Railway and Heroku, and Vercel with FastAPI, are still only covered by mocked tests.

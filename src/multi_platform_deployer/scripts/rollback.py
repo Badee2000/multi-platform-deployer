@@ -10,13 +10,31 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from ..utils.helpers import find_executable
 from ..utils.logger import get_logger
 
 
 class RollbackManager:
     """Manage deployment rollbacks by snapshotting deployments."""
 
-    EXCLUDED_DIRS = {".deployment", ".git", ".venv", "__pycache__"}
+    EXCLUDED_DIRS = {
+        ".deployment",
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        ".vercel",
+        "__pycache__",
+    }
+    SECRET_FILE_NAMES = {
+        "credentials.json",
+        "id_rsa",
+        "id_ed25519",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+    }
+    SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
     def __init__(self, project_root: str = "."):
         """Initialize rollback manager with project root and logger."""
@@ -51,6 +69,7 @@ class RollbackManager:
         try:
             state_file = self.project_root / ".deployment" / f"{deployment_id}.json"
             state_file.parent.mkdir(parents=True, exist_ok=True)
+            self._protect_state_dir()
 
             # Store snapshot of current project for file-level rollback
             artifact_path = self._create_project_snapshot(deployment_id)
@@ -61,6 +80,7 @@ class RollbackManager:
 
             with open(state_file, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2)
+            self._restrict_to_owner(state_file)
 
             self.logger.info(f"Deployment state saved to {state_file}")
             return True
@@ -174,6 +194,7 @@ class RollbackManager:
 
     def _get_current_git_commit(self) -> Optional[str]:
         try:
+            find_executable("git", str(self.project_root))
             result = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=self.project_root,
@@ -187,17 +208,22 @@ class RollbackManager:
             self.logger.debug(f"Unable to resolve git commit: {exc}")
         return None
 
-    @staticmethod
-    def _is_secret_file(file_name: str) -> bool:
-        """Return True for .env files, which may hold credentials and are never snapshotted."""
-        return file_name == ".env" or (
-            file_name.startswith(".env.") and file_name != ".env.example"
+    @classmethod
+    def _is_secret_file(cls, file_name: str) -> bool:
+        """Return True for files that may hold credentials; they are never snapshotted."""
+        lowered = file_name.lower()
+        return (
+            file_name == ".env"
+            or (file_name.startswith(".env.") and file_name != ".env.example")
+            or lowered in cls.SECRET_FILE_NAMES
+            or lowered.endswith(cls.SECRET_FILE_SUFFIXES)
         )
 
     def _create_project_snapshot(self, deployment_id: str) -> Optional[str]:
         try:
             artifacts_dir = self.project_root / ".deployment" / "artifacts"
             artifacts_dir.mkdir(parents=True, exist_ok=True)
+            self._protect_state_dir()
             snapshot_path = artifacts_dir / f"{deployment_id}.zip"
 
             with zipfile.ZipFile(snapshot_path, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -218,10 +244,30 @@ class RollbackManager:
                         relative_path = source_path.relative_to(self.project_root)
                         archive.write(source_path, relative_path.as_posix())
 
+            self._restrict_to_owner(snapshot_path)
             return str(snapshot_path.relative_to(self.project_root))
         except Exception as exc:
             self.logger.error(f"Unable to create snapshot: {exc}")
             return None
+
+    def _protect_state_dir(self) -> None:
+        """Keep .deployment out of git and readable only by the current user."""
+        state_dir = self.project_root / ".deployment"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        ignore_file = state_dir / ".gitignore"
+        if not ignore_file.exists():
+            ignore_file.write_text("*\n", encoding="utf-8")
+        try:
+            state_dir.chmod(0o700)
+        except OSError:
+            pass  # not supported on every file system
+
+    @staticmethod
+    def _restrict_to_owner(path: Path) -> None:
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass  # not supported on every file system
 
     def _restore_snapshot(self, state: dict) -> bool:
         artifact_rel = state.get("artifact_path")
@@ -229,7 +275,14 @@ class RollbackManager:
             self.logger.error("No artifact snapshot available for rollback")
             return False
 
-        artifact_path = self.project_root / artifact_rel
+        artifact_path = (self.project_root / artifact_rel).resolve()
+        artifacts_dir = (self.project_root / ".deployment" / "artifacts").resolve()
+        if artifacts_dir not in artifact_path.parents:
+            self.logger.error(
+                f"Refusing to restore {artifact_rel}: snapshots must be inside "
+                ".deployment/artifacts."
+            )
+            return False
         if not artifact_path.exists():
             self.logger.error(f"Artifact missing: {artifact_path}")
             return False
